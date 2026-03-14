@@ -357,7 +357,7 @@ class App:
     def _get_list_rect(self) -> pygame.Rect:
         panel = self._get_panel_rect()
         tabs_h = 30
-        detail_h = 120 if (self.tab == "citizens" and
+        detail_h = 220 if (self.tab == "citizens" and
                            self.selected_citizen_idx is not None) else 0
         y = panel.y + tabs_h
         h = panel.height - tabs_h - detail_h
@@ -390,18 +390,18 @@ class App:
         btns = self._get_ctrl_buttons(ctrl_rect)
 
         # play/pause
-        play_label = "⏸ Pause" if self.sim_running else "▶  Play"
+        play_label = "Pause" if self.sim_running else "Play"
         button(self.screen, btns["play"], play_label, self.font_md,
                active=self.sim_running, mouse_pos=mouse_pos)
 
         # step
-        button(self.screen, btns["step"], "⏭ Step", self.font_md,
+        button(self.screen, btns["step"], "Step", self.font_md,
                enabled=not self.sim_running, mouse_pos=mouse_pos)
 
         # open / save
-        button(self.screen, btns["open"], "📂 Open", self.font_md,
+        button(self.screen, btns["open"], "Open", self.font_md,
                mouse_pos=mouse_pos)
-        button(self.screen, btns["save"], "💾 Save", self.font_md,
+        button(self.screen, btns["save"], "Save", self.font_md,
                mouse_pos=mouse_pos)
 
         # speed slider
@@ -414,7 +414,7 @@ class App:
 
     def _draw_speed_slider(self, track_rect: pygame.Rect, mouse_pos):
         # draw label
-        lx = track_rect.x - 4
+        lx = track_rect.x + 250
         draw_text(self.screen, f"Speed: {self.sim_speed}×", self.font_sm,
                   TEXT_DIM, lx, track_rect.centery, anchor="midright")
 
