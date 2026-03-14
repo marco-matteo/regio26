@@ -1,0 +1,79 @@
+{
+  "locations": [
+    { "name": "Town Hall",     "icon": "🏛️", "x": 5000, "y": 5000 },
+    { "name": "Alice's Home",  "icon": "🏠", "x": 2000, "y": 2000 },
+    { "name": "Bob's Home",    "icon": "🏠", "x": 7500, "y": 3500 },
+    { "name": "Carla's Home",  "icon": "🏠", "x": 3000, "y": 7000 },
+    { "name": "Supermarket",   "icon": "🛒", "x": 4500, "y": 3000 },
+    { "name": "Park",          "icon": "🌳", "x": 6000, "y": 6500 },
+    { "name": "Fire Station",  "icon": "🚒", "x": 1500, "y": 8500 },
+    { "name": "Hospital",      "icon": "🏥", "x": 8000, "y": 8000 },
+    { "name": "School",        "icon": "🏫", "x": 3500, "y": 1500 },
+    { "name": "Office",        "icon": "🏢", "x": 6500, "y": 2000 }
+  ],
+  "citizens": [
+    {
+      "icon": "👩",
+      "firstName": "Alice",
+      "lastName": "Müller",
+      "home": "Alice's Home",
+      "schedule": [
+        { "time": "08:00", "location": "Office",       "activity": "working"    },
+        { "time": "12:00", "location": "Supermarket",  "activity": "shopping"   },
+        { "time": "13:00", "location": "Office",       "activity": "working"    },
+        { "time": "17:30", "location": "Park",         "activity": "relaxing"   },
+        { "time": "19:00", "location": "Alice's Home", "activity": "resting"    }
+      ]
+    },
+    {
+      "icon": "👨",
+      "firstName": "Bob",
+      "lastName": "Schneider",
+      "home": "Bob's Home",
+      "schedule": [
+        { "time": "07:00", "location": "Office",       "activity": "working"    },
+        { "time": "16:00", "location": "Park",         "activity": "jogging"    },
+        { "time": "17:00", "location": "Supermarket",  "activity": "shopping"   },
+        { "time": "18:30", "location": "Bob's Home",   "activity": "resting"    }
+      ]
+    },
+    {
+      "icon": "👧",
+      "firstName": "Carla",
+      "lastName": "Fischer",
+      "home": "Carla's Home",
+      "schedule": [
+        { "time": "08:30", "location": "School",       "activity": "studying"   },
+        { "time": "14:00", "location": "Park",         "activity": "playing"    },
+        { "time": "16:00", "location": "Supermarket",  "activity": "shopping"   },
+        { "time": "17:00", "location": "Carla's Home", "activity": "homework"   },
+        { "time": "21:00", "location": "Carla's Home", "activity": "sleeping"   }
+      ]
+    },
+    {
+      "icon": "👴",
+      "firstName": "Ernst",
+      "lastName": "Weber",
+      "home": "Town Hall",
+      "schedule": [
+        { "time": "09:00", "location": "Town Hall",    "activity": "working"    },
+        { "time": "12:30", "location": "Park",         "activity": "dining"     },
+        { "time": "13:30", "location": "Town Hall",    "activity": "working"    },
+        { "time": "18:00", "location": "Hospital",     "activity": "check-up"   },
+        { "time": "20:00", "location": "Town Hall",    "activity": "resting"    }
+      ]
+    },
+    {
+      "icon": "👩‍⚕️",
+      "firstName": "Diana",
+      "lastName": "Keller",
+      "home": "Hospital",
+      "schedule": [
+        { "time": "06:00", "location": "Hospital",     "activity": "working"    },
+        { "time": "14:00", "location": "Supermarket",  "activity": "shopping"   },
+        { "time": "15:00", "location": "Park",         "activity": "walking"    },
+        { "time": "17:00", "location": "Hospital",     "activity": "resting"    }
+      ]
+    }
+  ]
+}
