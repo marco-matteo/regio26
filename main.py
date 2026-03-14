@@ -6,11 +6,10 @@ Controls:
   Right Arrow  Single step (when paused)
   Ctrl+O       Load world state (.json)
   Ctrl+S       Save world state (.json)
-  Scroll       Speed slider (UI) or mouse-wheel on map to zoom (future)
 """
 
 import sys
-import os
+import math
 import pygame
 import pygame.font
 import tkinter as tk
@@ -38,39 +37,39 @@ BTN_DISABLED  = (25,  35,  50)
 BTN_TEXT      = (180, 210, 240)
 RED_ACCENT    = (230,  80,  80)
 GREEN_ACCENT  = ( 80, 200, 120)
+INPUT_BG      = (28,  40,  58)
+INPUT_ACTIVE  = (35,  55,  85)
+INPUT_BORDER  = (50,  75, 110)
+INPUT_FOCUS   = (80, 160, 220)
 
 # ---------------------------------------------------------------------------
 # Layout constants
 # ---------------------------------------------------------------------------
-WIN_W, WIN_H     = 1280, 800
-MIN_W,  MIN_H    = 900,  600
-PANEL_W          = 260
-MAP_MARGIN       = 12
-STATUS_BAR_H     = 28
-CTRL_BAR_H       = 48
+WIN_W, WIN_H   = 1400, 800
+MIN_W, MIN_H   = 1000, 600
+RIGHT_PANEL_W  = 240   # citizen/location list
+LEFT_PANEL_W   = 260   # citizen editor
+MAP_MARGIN     = 10
+STATUS_BAR_H   = 28
+CTRL_BAR_H     = 48
+ROW_H          = 28
+
 
 # ---------------------------------------------------------------------------
-# Utility helpers
+# Helpers
 # ---------------------------------------------------------------------------
 
-def load_emoji_font(size: int) -> pygame.font.Font:
-    """Try to load a font with good emoji support, fall back to default."""
-    candidates = [
-        "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji",
-        "Symbola", "DejaVu Sans",
-    ]
-    for name in candidates:
+def load_emoji_font(size):
+    for name in ["Segoe UI Emoji", "Apple Color Emoji",
+                 "Noto Color Emoji", "Symbola", "DejaVu Sans"]:
         try:
-            f = pygame.font.SysFont(name, size)
-            return f
+            return pygame.font.SysFont(name, size)
         except Exception:
             pass
     return pygame.font.Font(None, size)
 
 
-def world_to_screen(wx: float, wy: float,
-                    map_rect: pygame.Rect) -> tuple[int, int]:
-    """Map world coordinates (0-10000) → screen pixel inside map_rect."""
+def world_to_screen(wx, wy, map_rect):
     sx = map_rect.x + int(wx / 10000 * map_rect.width)
     sy = map_rect.y + int(wy / 10000 * map_rect.height)
     return sx, sy
@@ -79,37 +78,336 @@ def world_to_screen(wx: float, wy: float,
 def draw_text(surface, text, font, color, x, y,
               anchor="topleft", max_width=None):
     if max_width:
-        # crude truncation
-        while font.size(text)[0] > max_width and len(text) > 4:
-            text = text[:-2] + "…"
+        while font.size(text)[0] > max_width and len(text) > 3:
+            text = text[:-2] + "\u2026"
     surf = font.render(text, True, color)
     rect = surf.get_rect(**{anchor: (x, y)})
     surface.blit(surf, rect)
     return rect
 
 
-def button(surface, rect: pygame.Rect, label: str, font,
-           enabled=True, active=False, mouse_pos=None) -> pygame.Rect:
-    """Draw a button and return its rect."""
+def draw_button(surface, rect, label, font,
+                enabled=True, active=False, mouse_pos=None, color=None):
     hovered = rect.collidepoint(mouse_pos) if mouse_pos else False
     if not enabled:
-        col = BTN_DISABLED
-        tcol = TEXT_DIM
+        bg, tc = BTN_DISABLED, TEXT_DIM
     elif active:
-        col = BTN_ACTIVE
-        tcol = TEXT_ACCENT
+        bg, tc = BTN_ACTIVE, TEXT_ACCENT
     elif hovered:
-        col = BTN_HOVER
-        tcol = BTN_TEXT
+        bg, tc = BTN_HOVER, BTN_TEXT
     else:
-        col = BTN_NORMAL
-        tcol = BTN_TEXT
-
-    pygame.draw.rect(surface, col, rect, border_radius=5)
+        bg, tc = color or BTN_NORMAL, BTN_TEXT
+    pygame.draw.rect(surface, bg, rect, border_radius=5)
     pygame.draw.rect(surface, MAP_BORDER, rect, 1, border_radius=5)
-    draw_text(surface, label, font, tcol, rect.centerx, rect.centery,
+    draw_text(surface, label, font, tc, rect.centerx, rect.centery,
               anchor="center")
     return rect
+
+
+# ---------------------------------------------------------------------------
+# TextInput widget
+# ---------------------------------------------------------------------------
+
+class TextInput:
+    def __init__(self, x=0, y=0, w=200, h=28, value="", max_len=80):
+        self.rect    = pygame.Rect(x, y, w, h)
+        self.value   = value
+        self.max_len = max_len
+        self.focused = False
+        self.cursor  = len(value)
+
+    def set_value(self, v):
+        self.value  = str(v)
+        self.cursor = len(self.value)
+
+    def handle_event(self, event):
+        """Return True if consumed."""
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            prev = self.focused
+            self.focused = self.rect.collidepoint(event.pos)
+            if self.focused:
+                self.cursor = len(self.value)
+            return self.focused
+
+        if not self.focused:
+            return False
+
+        if event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_BACKSPACE:
+                if self.cursor > 0:
+                    self.value = self.value[:self.cursor-1] + self.value[self.cursor:]
+                    self.cursor -= 1
+            elif event.key == pygame.K_DELETE:
+                self.value = self.value[:self.cursor] + self.value[self.cursor+1:]
+            elif event.key == pygame.K_LEFT:
+                self.cursor = max(0, self.cursor - 1)
+            elif event.key == pygame.K_RIGHT:
+                self.cursor = min(len(self.value), self.cursor + 1)
+            elif event.key == pygame.K_HOME:
+                self.cursor = 0
+            elif event.key == pygame.K_END:
+                self.cursor = len(self.value)
+            elif event.key in (pygame.K_RETURN, pygame.K_TAB, pygame.K_ESCAPE):
+                self.focused = False
+            elif event.unicode and len(self.value) < self.max_len:
+                self.value = (self.value[:self.cursor]
+                              + event.unicode
+                              + self.value[self.cursor:])
+                self.cursor += 1
+            return True
+        return False
+
+    def draw(self, surface, font):
+        border_col = INPUT_FOCUS if self.focused else INPUT_BORDER
+        pygame.draw.rect(surface, INPUT_ACTIVE if self.focused else INPUT_BG,
+                         self.rect, border_radius=4)
+        pygame.draw.rect(surface, border_col, self.rect, 1, border_radius=4)
+
+        inner = self.rect.inflate(-8, 0)
+        clip  = surface.get_clip()
+        surface.set_clip(inner)
+
+        text_surf = font.render(self.value, True, TEXT_MAIN)
+        ty = self.rect.y + (self.rect.height - text_surf.get_height()) // 2
+        cx_full = font.size(self.value[:self.cursor])[0]
+        offset  = max(0, cx_full - inner.width + 4)
+        surface.blit(text_surf, (inner.x - offset, ty))
+
+        if self.focused and (pygame.time.get_ticks() // 500) % 2 == 0:
+            cx = inner.x - offset + cx_full
+            pygame.draw.line(surface, TEXT_ACCENT,
+                             (cx, ty + 2), (cx, ty + text_surf.get_height() - 2))
+        surface.set_clip(clip)
+
+
+# ---------------------------------------------------------------------------
+# Dropdown widget
+# ---------------------------------------------------------------------------
+
+class Dropdown:
+    def __init__(self, x=0, y=0, w=200, h=28):
+        self.rect     = pygame.Rect(x, y, w, h)
+        self.options  = []
+        self.selected = ""
+        self.open     = False
+        self._hover   = None
+
+    def set_options(self, options, selected=""):
+        self.options  = list(options)
+        self.selected = selected if selected in self.options else (self.options[0] if self.options else "")
+        self.open     = False
+
+    def handle_event(self, event):
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.rect.collidepoint(event.pos):
+                self.open = not self.open
+                return True
+            if self.open:
+                for i, opt in enumerate(self.options):
+                    r = pygame.Rect(self.rect.x,
+                                    self.rect.bottom + i * ROW_H,
+                                    self.rect.width, ROW_H)
+                    if r.collidepoint(event.pos):
+                        self.selected = opt
+                        self.open     = False
+                        return True
+                self.open = False
+            return False
+
+        if event.type == pygame.MOUSEMOTION and self.open:
+            self._hover = None
+            for i in range(len(self.options)):
+                r = pygame.Rect(self.rect.x,
+                                self.rect.bottom + i * ROW_H,
+                                self.rect.width, ROW_H)
+                if r.collidepoint(event.pos):
+                    self._hover = i
+        return False
+
+    def draw(self, surface, font):
+        pygame.draw.rect(surface, INPUT_BG, self.rect, border_radius=4)
+        pygame.draw.rect(surface, INPUT_FOCUS if self.open else INPUT_BORDER,
+                         self.rect, 1, border_radius=4)
+        draw_text(surface, self.selected, font, TEXT_MAIN,
+                  self.rect.x + 8, self.rect.centery, "midleft",
+                  self.rect.width - 24)
+        draw_text(surface, "\u25b2" if self.open else "\u25bc", font, TEXT_DIM,
+                  self.rect.right - 16, self.rect.centery, "midleft")
+
+        if self.open:
+            total_h = len(self.options) * ROW_H
+            bg      = pygame.Rect(self.rect.x, self.rect.bottom,
+                                  self.rect.width, total_h)
+            pygame.draw.rect(surface, INPUT_BG, bg)
+            pygame.draw.rect(surface, INPUT_FOCUS, bg, 1)
+            for i, opt in enumerate(self.options):
+                ry   = self.rect.bottom + i * ROW_H
+                row  = pygame.Rect(self.rect.x, ry, self.rect.width, ROW_H)
+                if opt == self.selected:
+                    pygame.draw.rect(surface, BTN_ACTIVE, row)
+                elif i == self._hover:
+                    pygame.draw.rect(surface, BTN_HOVER, row)
+                draw_text(surface, opt, font, TEXT_MAIN,
+                          row.x + 8, row.centery, "midleft",
+                          self.rect.width - 12)
+
+
+# ---------------------------------------------------------------------------
+# Citizen editor panel
+# ---------------------------------------------------------------------------
+
+class CitizenEditor:
+    def __init__(self, font_sm, font_md):
+        self.font_sm = font_sm
+        self.font_md = font_md
+        self.citizen_idx = None
+
+        self.inp_icon      = TextInput(w=48,  h=28, max_len=4)
+        self.inp_firstname = TextInput(w=200, h=28)
+        self.inp_lastname  = TextInput(w=200, h=28)
+        self.dd_home       = Dropdown(w=200, h=28)
+
+        self._btn_save    = pygame.Rect(0, 0, 90, 28)
+        self._btn_discard = pygame.Rect(0, 0, 90, 28)
+        self._btn_close   = pygame.Rect(0, 0, 20, 20)
+
+    def close(self):
+        self.citizen_idx = None
+        self.inp_icon.set_value("")
+        self.inp_firstname.set_value("")
+        self.inp_lastname.set_value("")
+        self.dd_home.set_options([], "")
+        self.dd_home._hover = None
+        for w in (self.inp_icon, self.inp_firstname, self.inp_lastname):
+            w.focused = False
+
+    def load(self, citizen, idx, location_names):
+        self.citizen_idx = idx
+        self.inp_icon.set_value(citizen.icon)
+        self.inp_firstname.set_value(citizen.first_name)
+        self.inp_lastname.set_value(citizen.last_name)
+        self.dd_home.set_options(location_names, citizen.home_location_name)
+        for w in (self.inp_icon, self.inp_firstname, self.inp_lastname):
+            w.focused = False
+
+    def _layout(self, panel):
+        px    = panel.x + 12
+        fw    = panel.width - 24  # full field width
+        icon_w = 48
+        name_w = fw - icon_w - 8
+
+        y = panel.y + 52
+        self.inp_icon.rect      = pygame.Rect(px, y, icon_w, 28)
+        self.inp_firstname.rect = pygame.Rect(px + icon_w + 8, y, name_w, 28)
+
+        y += 50
+        self.inp_lastname.rect  = pygame.Rect(px, y, fw, 28)
+
+        y += 50
+        self.dd_home.rect       = pygame.Rect(px, y, fw, 28)
+
+        self._btn_close = pygame.Rect(panel.right - 34, panel.y + 8, 24, 24)
+
+        bw = (fw - 8) // 2
+        by = panel.bottom - 44
+        self._btn_save    = pygame.Rect(px,          by, bw, 30)
+        self._btn_discard = pygame.Rect(px + bw + 8, by, bw, 30)
+
+    def handle_event(self, event, panel, world, mouse_pos):
+        if self.citizen_idx is None:
+            return False
+
+        self._layout(panel)
+
+        consumed = False
+        for w in (self.inp_icon, self.inp_firstname, self.inp_lastname):
+            if w.handle_event(event):
+                consumed = True
+        if self.dd_home.handle_event(event):
+            consumed = True
+
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self._btn_close.collidepoint(event.pos):
+                self.close()
+                return "close"
+            if self._btn_save.collidepoint(event.pos):
+                self._apply(world)
+                return True
+            if self._btn_discard.collidepoint(event.pos):
+                c = world.citizens[self.citizen_idx]
+                self.load(c, self.citizen_idx, list(world.locations.keys()))
+                return True
+
+        return consumed
+
+    def _apply(self, world):
+        if self.citizen_idx is None:
+            return
+        c = world.citizens[self.citizen_idx]
+        c.icon               = self.inp_icon.value or c.icon
+        c.first_name         = self.inp_firstname.value
+        c.last_name          = self.inp_lastname.value
+        c.home_location_name = self.dd_home.selected
+
+    def draw(self, surface, panel, world, mouse_pos):
+        pygame.draw.rect(surface, PANEL_BG, panel)
+        pygame.draw.line(surface, PANEL_BORDER,
+                         (panel.right - 1, panel.y),
+                         (panel.right - 1, panel.bottom))
+
+        if self.citizen_idx is None:
+            draw_text(surface, "Select a citizen", self.font_sm, TEXT_DIM,
+                      panel.centerx, panel.centery, "center")
+            return
+
+        self._layout(panel)
+        c  = world.citizens[self.citizen_idx]
+        px = panel.x + 12
+        fw = panel.width - 24
+
+        # header bar
+        hdr = pygame.Rect(panel.x, panel.y, panel.width, 40)
+        pygame.draw.rect(surface, BTN_ACTIVE, hdr)
+        draw_text(surface, "Citizen Editor", self.font_md, TEXT_ACCENT,
+                  px, panel.y + 12)
+        draw_text(surface, "X", self.font_md, BTN_TEXT,
+                  self._btn_close.centerx, self._btn_close.centery, "center")
+        pygame.draw.rect(surface, MAP_BORDER, self._btn_close, 1, border_radius=5)
+        draw_text(surface, "\u25cf unsaved", self.font_sm, HIGHLIGHT,
+                  panel.right - 38, panel.y + 13, "topright")
+
+        # icon + first name
+        lbl_y = self.inp_icon.rect.y - 17
+        draw_text(surface, "Icon", self.font_sm, TEXT_DIM, px, lbl_y)
+        draw_text(surface, "First Name", self.font_sm, TEXT_DIM,
+                  self.inp_firstname.rect.x, lbl_y)
+        self.inp_icon.draw(surface, self.font_md)
+        self.inp_firstname.draw(surface, self.font_md)
+
+        # last name
+        lbl_y2 = self.inp_lastname.rect.y - 17
+        draw_text(surface, "Last Name", self.font_sm, TEXT_DIM, px, lbl_y2)
+        self.inp_lastname.draw(surface, self.font_md)
+
+        # home (label before dropdown so open list paints over it)
+        lbl_y3 = self.dd_home.rect.y - 17
+        draw_text(surface, "Home Location", self.font_sm, TEXT_DIM, px, lbl_y3)
+
+        # status
+        status_y = self.dd_home.rect.bottom + 18
+        draw_text(surface, "Status", self.font_sm, TEXT_DIM, px, status_y)
+        status = world.citizen_status(c)
+        draw_text(surface, status, self.font_sm, GREEN_ACCENT,
+                  px, status_y + 17, max_width=fw)
+
+        # buttons
+        draw_button(surface, self._btn_save,    "Save",    self.font_md,
+                    mouse_pos=mouse_pos, color=(40, 100, 60))
+        draw_button(surface, self._btn_discard, "Discard", self.font_md,
+                    mouse_pos=mouse_pos, color=(100, 40, 40))
+
+        # dropdown drawn last so its open list is on top of everything
+        self.dd_home.draw(surface, self.font_sm)
 
 
 # ---------------------------------------------------------------------------
@@ -119,52 +417,40 @@ def button(surface, rect: pygame.Rect, label: str, font,
 class App:
     def __init__(self):
         pygame.init()
-        self.screen = pygame.display.set_mode(
-            (WIN_W, WIN_H), pygame.RESIZABLE)
+        self.screen = pygame.display.set_mode((WIN_W, WIN_H), pygame.RESIZABLE)
         pygame.display.set_caption("Population Simulation")
 
-        # fonts
-        self.font_sm  = pygame.font.SysFont("Consolas,Monaco,monospace", 13)
-        self.font_md  = pygame.font.SysFont("Consolas,Monaco,monospace", 15)
-        self.font_lg  = pygame.font.SysFont("Consolas,Monaco,monospace", 18)
-        self.font_xl  = pygame.font.SysFont("Consolas,Monaco,monospace", 22)
-        self.font_icon = load_emoji_font(18)
+        self.font_sm       = pygame.font.SysFont("Consolas,Monaco,monospace", 13)
+        self.font_md       = pygame.font.SysFont("Consolas,Monaco,monospace", 15)
+        self.font_lg       = pygame.font.SysFont("Consolas,Monaco,monospace", 18)
+        self.font_icon     = load_emoji_font(18)
         self.font_icon_map = load_emoji_font(16)
 
-        self.clock  = pygame.time.Clock()
-        self.world  = World()
+        self.clock   = pygame.time.Clock()
+        self.world   = World()
         self.running = True
 
-        # simulation state
-        self.sim_running  = False
-        self.sim_speed    = 20     # steps per second
-        self._step_accum  = 0.0   # fractional steps accumulated
+        self.sim_running = False
+        self.sim_speed   = 20
+        self._step_accum = 0.0
 
-        # UI state
-        self.selected_citizen_idx: int | None = None
-        self.selected_location_name: str | None = None
-        self.citizen_scroll = 0
-        self.location_scroll = 0
-        self.tab = "citizens"   # "citizens" | "locations"
+        self.selected_citizen_idx   = None
+        self.selected_location_name = None
+        self.citizen_scroll   = 0
+        self.location_scroll  = 0
+        self.tab = "citizens"
 
-        # double-buffer surface for map
-        self._map_surf: pygame.Surface | None = None
-
-        # speed slider drag
         self._dragging_speed = False
 
-        # status message
-        self._status_msg = "No world loaded. Press Ctrl+O to open a world state."
+        self.editor = CitizenEditor(self.font_sm, self.font_md)
 
-        # Tk root for file dialogs (hidden)
         self._tk_root = tk.Tk()
         self._tk_root.withdraw()
 
     # ------------------------------------------------------------------
-
     def run(self):
         while self.running:
-            dt = self.clock.tick(60) / 1000.0   # seconds
+            dt = self.clock.tick(60) / 1000.0
             self._handle_events()
             self._update(dt)
             self._draw()
@@ -172,20 +458,84 @@ class App:
         sys.exit()
 
     # ------------------------------------------------------------------
-    # Event handling
+    # Layout
+    # ------------------------------------------------------------------
+
+    def _ctrl_rect(self):
+        w, _ = self.screen.get_size()
+        return pygame.Rect(0, 0, w, CTRL_BAR_H)
+
+    def _status_rect(self):
+        w, h = self.screen.get_size()
+        return pygame.Rect(0, h - STATUS_BAR_H, w, STATUS_BAR_H)
+
+    def _right_panel_rect(self):
+        w, h = self.screen.get_size()
+        return pygame.Rect(w - RIGHT_PANEL_W, CTRL_BAR_H,
+                           RIGHT_PANEL_W, h - CTRL_BAR_H - STATUS_BAR_H)
+
+    def _left_panel_rect(self):
+        _, h = self.screen.get_size()
+        return pygame.Rect(0, CTRL_BAR_H,
+                           LEFT_PANEL_W, h - CTRL_BAR_H - STATUS_BAR_H)
+
+    def _map_rect(self):
+        w, h = self.screen.get_size()
+        x0 = LEFT_PANEL_W + MAP_MARGIN
+        x1 = w - RIGHT_PANEL_W - MAP_MARGIN
+        avail_w = x1 - x0
+        avail_h = h - CTRL_BAR_H - STATUS_BAR_H - MAP_MARGIN * 2
+        side = min(avail_w, avail_h)
+        x    = x0 + (avail_w - side) // 2
+        y    = CTRL_BAR_H + MAP_MARGIN + (avail_h - side) // 2
+        return pygame.Rect(x, y, side, side)
+
+    def _ctrl_buttons(self):
+        cr = self._ctrl_rect()
+        x, y, bh = cr.x + 8, cr.y + 8, CTRL_BAR_H - 16
+        return {
+            "play":  pygame.Rect(x,       y, 80, bh),
+            "step":  pygame.Rect(x + 88,  y, 80, bh),
+            "open":  pygame.Rect(x + 176, y, 80, bh),
+            "save":  pygame.Rect(x + 264, y, 80, bh),
+            "speed": pygame.Rect(x + 370, y + bh // 2 - 4, 160, 8),
+        }
+
+    def _tab_buttons(self):
+        p  = self._right_panel_rect()
+        bw = p.width // 2
+        return {
+            "citizens":  pygame.Rect(p.x,      p.y, bw, 30),
+            "locations": pygame.Rect(p.x + bw, p.y, bw, 30),
+        }
+
+    def _list_rect(self):
+        p = self._right_panel_rect()
+        return pygame.Rect(p.x, p.y + 30, p.width, p.height - 30)
+
+    # ------------------------------------------------------------------
+    # Events
     # ------------------------------------------------------------------
 
     def _handle_events(self):
-        mouse_pos = pygame.mouse.get_pos()
-
+        mp = pygame.mouse.get_pos()
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.running = False
 
-            elif event.type == pygame.VIDEORESIZE:
-                pass  # handled automatically with RESIZABLE
-
             elif event.type == pygame.KEYDOWN:
+                # let focused text inputs eat keys first
+                ate = False
+                if self.editor.citizen_idx is not None:
+                    for w in (self.editor.inp_icon,
+                              self.editor.inp_firstname,
+                              self.editor.inp_lastname):
+                        if w.focused:
+                            w.handle_event(event)
+                            ate = True
+                            break
+                if ate:
+                    continue
                 mods = pygame.key.get_mods()
                 if event.key == pygame.K_SPACE:
                     self._toggle_sim()
@@ -196,105 +546,92 @@ class App:
                 elif event.key == pygame.K_s and (mods & pygame.KMOD_CTRL):
                     self._save_file()
 
-            elif event.type == pygame.MOUSEBUTTONDOWN:
-                if event.button == 1:
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                lp = self._left_panel_rect()
+                if lp.collidepoint(event.pos):
+                    editor_result = self.editor.handle_event(event, lp, self.world, mp)
+                    if editor_result == "close":
+                        self.selected_citizen_idx = None
+                        self.selected_location_name = None
+                else:
+                    self.editor.dd_home.open = False
                     self._handle_click(event.pos)
 
-            elif event.type == pygame.MOUSEBUTTONUP:
-                if event.button == 1:
-                    self._dragging_speed = False
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                self._dragging_speed = False
 
             elif event.type == pygame.MOUSEMOTION:
                 if self._dragging_speed:
-                    self._update_speed_from_mouse(event.pos[0])
+                    self._drag_speed(event.pos[0])
+                lp = self._left_panel_rect()
+                if lp.collidepoint(event.pos):
+                    self.editor.dd_home.handle_event(event)
 
             elif event.type == pygame.MOUSEWHEEL:
-                # scroll citizen / location list
-                panel_rect = self._get_panel_rect()
-                if panel_rect.collidepoint(mouse_pos):
+                rp = self._right_panel_rect()
+                if rp.collidepoint(mp):
                     if self.tab == "citizens":
-                        self.citizen_scroll = max(
-                            0, self.citizen_scroll - event.y)
+                        self.citizen_scroll  = max(0, self.citizen_scroll  - event.y)
                     else:
-                        self.location_scroll = max(
-                            0, self.location_scroll - event.y)
+                        self.location_scroll = max(0, self.location_scroll - event.y)
 
     def _handle_click(self, pos):
-        w, h = self.screen.get_size()
-
-        # --- control bar buttons ---
-        ctrl_rect = self._get_ctrl_rect()
-        btns = self._get_ctrl_buttons(ctrl_rect)
-
+        btns = self._ctrl_buttons()
         if btns["play"].collidepoint(pos):
-            self._toggle_sim()
-            return
+            self._toggle_sim(); return
         if btns["step"].collidepoint(pos) and not self.sim_running:
-            self.world.step()
-            return
+            self.world.step(); return
         if btns["open"].collidepoint(pos):
-            self._open_file()
-            return
+            self._open_file(); return
         if btns["save"].collidepoint(pos):
-            self._save_file()
-            return
-        if btns["speed_track"].collidepoint(pos):
+            self._save_file(); return
+        if btns["speed"].collidepoint(pos):
             self._dragging_speed = True
-            self._update_speed_from_mouse(pos[0])
-            return
+            self._drag_speed(pos[0]); return
 
-        # --- tab buttons ---
-        tab_btns = self._get_tab_buttons()
-        if tab_btns["citizens"].collidepoint(pos):
-            self.tab = "citizens"
-            return
-        if tab_btns["locations"].collidepoint(pos):
-            self.tab = "locations"
-            return
+        tabs = self._tab_buttons()
+        if tabs["citizens"].collidepoint(pos):
+            self.tab = "citizens"; return
+        if tabs["locations"].collidepoint(pos):
+            self.tab = "locations"; return
 
-        # --- citizen list ---
-        if self.tab == "citizens":
-            list_rect = self._get_list_rect()
-            if list_rect.collidepoint(pos):
-                row_h = 28
-                idx = (pos[1] - list_rect.y) // row_h + self.citizen_scroll
+        lr = self._list_rect()
+        if lr.collidepoint(pos):
+            row_i = (pos[1] - lr.y) // ROW_H
+            if self.tab == "citizens":
+                idx = row_i + self.citizen_scroll
                 if 0 <= idx < len(self.world.citizens):
-                    self.selected_citizen_idx = idx
+                    self.selected_citizen_idx   = idx
                     self.selected_location_name = None
-                return
-
-        # --- location list ---
-        if self.tab == "locations":
-            list_rect = self._get_list_rect()
-            if list_rect.collidepoint(pos):
-                row_h = 28
+                    self.editor.load(self.world.citizens[idx], idx,
+                                     list(self.world.locations.keys()))
+            else:
                 names = list(self.world.locations.keys())
-                idx = (pos[1] - list_rect.y) // row_h + self.location_scroll
+                idx   = row_i + self.location_scroll
                 if 0 <= idx < len(names):
                     self.selected_location_name = names[idx]
-                    self.selected_citizen_idx = None
-                return
+                    self.selected_citizen_idx   = None
+            return
 
-        # --- map click: select closest citizen ---
-        map_rect = self._get_map_rect()
-        if map_rect.collidepoint(pos):
-            best_dist = 20   # pixels
-            best_idx  = None
+        mr = self._map_rect()
+        if mr.collidepoint(pos):
+            best_d, best_i = 20, None
             for i, c in enumerate(self.world.citizens):
-                sx, sy = world_to_screen(c.x, c.y, map_rect)
+                sx, sy = world_to_screen(c.x, c.y, mr)
                 d = math.hypot(pos[0] - sx, pos[1] - sy)
-                if d < best_dist:
-                    best_dist = d
-                    best_idx = i
-            if best_idx is not None:
-                self.selected_citizen_idx = best_idx
+                if d < best_d:
+                    best_d, best_i = d, i
+            if best_i is not None:
+                self.selected_citizen_idx   = best_i
                 self.selected_location_name = None
+                self.editor.load(self.world.citizens[best_i], best_i,
+                                 list(self.world.locations.keys()))
 
     # ------------------------------------------------------------------
     # Update
     # ------------------------------------------------------------------
 
-    def _update(self, dt: float):
+    def _update(self, dt):
         if self.sim_running and self.world.citizens:
             self._step_accum += dt * self.sim_speed
             steps = int(self._step_accum)
@@ -303,401 +640,202 @@ class App:
                 self.world.step()
 
     # ------------------------------------------------------------------
-    # Layout helpers
-    # ------------------------------------------------------------------
-
-    def _get_ctrl_rect(self) -> pygame.Rect:
-        w, h = self.screen.get_size()
-        return pygame.Rect(0, 0, w, CTRL_BAR_H)
-
-    def _get_status_rect(self) -> pygame.Rect:
-        w, h = self.screen.get_size()
-        return pygame.Rect(0, h - STATUS_BAR_H, w, STATUS_BAR_H)
-
-    def _get_panel_rect(self) -> pygame.Rect:
-        w, h = self.screen.get_size()
-        return pygame.Rect(w - PANEL_W, CTRL_BAR_H,
-                           PANEL_W, h - CTRL_BAR_H - STATUS_BAR_H)
-
-    def _get_map_rect(self) -> pygame.Rect:
-        w, h = self.screen.get_size()
-        avail_w = w - PANEL_W - MAP_MARGIN * 2
-        avail_h = h - CTRL_BAR_H - STATUS_BAR_H - MAP_MARGIN * 2
-        side = min(avail_w, avail_h)
-        x = MAP_MARGIN
-        y = CTRL_BAR_H + MAP_MARGIN + (avail_h - side) // 2
-        return pygame.Rect(x, y, side, side)
-
-    def _get_ctrl_buttons(self, ctrl_rect: pygame.Rect) -> dict[str, pygame.Rect]:
-        x, y = ctrl_rect.x + 8, ctrl_rect.y + 8
-        bh = CTRL_BAR_H - 16
-        play_r  = pygame.Rect(x,       y, 80, bh)
-        step_r  = pygame.Rect(x + 88,  y, 80, bh)
-        open_r  = pygame.Rect(x + 176, y, 80, bh)
-        save_r  = pygame.Rect(x + 264, y, 80, bh)
-        # speed slider
-        spd_x = x + 370
-        spd_w = 160
-        spd_track = pygame.Rect(spd_x, y + bh // 2 - 4, spd_w, 8)
-        return {
-            "play": play_r, "step": step_r,
-            "open": open_r, "save": save_r,
-            "speed_track": spd_track,
-        }
-
-    def _get_tab_buttons(self) -> dict[str, pygame.Rect]:
-        panel = self._get_panel_rect()
-        bw = panel.width // 2
-        bh = 30
-        return {
-            "citizens":  pygame.Rect(panel.x,      panel.y, bw, bh),
-            "locations": pygame.Rect(panel.x + bw, panel.y, bw, bh),
-        }
-
-    def _get_list_rect(self) -> pygame.Rect:
-        panel = self._get_panel_rect()
-        tabs_h = 30
-        detail_h = 220 if (self.tab == "citizens" and
-                           self.selected_citizen_idx is not None) else 0
-        y = panel.y + tabs_h
-        h = panel.height - tabs_h - detail_h
-        return pygame.Rect(panel.x, y, panel.width, h)
-
-    # ------------------------------------------------------------------
-    # Drawing
+    # Draw
     # ------------------------------------------------------------------
 
     def _draw(self):
-        w, h = self.screen.get_size()
-        mouse_pos = pygame.mouse.get_pos()
+        mp = pygame.mouse.get_pos()
         self.screen.fill(BG_DARK)
-
-        self._draw_ctrl_bar(mouse_pos)
+        self._draw_ctrl_bar(mp)
         self._draw_map()
-        self._draw_panel(mouse_pos)
+        self._draw_right_panel(mp)
+        # editor last — its open dropdown floats over the map
+        self.editor.draw(self.screen, self._left_panel_rect(), self.world, mp)
         self._draw_status_bar()
-
         pygame.display.flip()
 
-    # --- control bar ---------------------------------------------------------
+    # --- ctrl bar ---
 
-    def _draw_ctrl_bar(self, mouse_pos):
-        ctrl_rect = self._get_ctrl_rect()
-        pygame.draw.rect(self.screen, PANEL_BG, ctrl_rect)
+    def _draw_ctrl_bar(self, mp):
+        cr = self._ctrl_rect()
+        pygame.draw.rect(self.screen, PANEL_BG, cr)
         pygame.draw.line(self.screen, PANEL_BORDER,
-                         (0, CTRL_BAR_H - 1), (ctrl_rect.width, CTRL_BAR_H - 1))
+                         (0, CTRL_BAR_H - 1), (cr.width, CTRL_BAR_H - 1))
+        btns = self._ctrl_buttons()
+        draw_button(self.screen, btns["play"],
+                    "Pause" if self.sim_running else "Play",
+                    self.font_md, active=self.sim_running, mouse_pos=mp)
+        draw_button(self.screen, btns["step"], "Step",
+                    self.font_md, enabled=not self.sim_running, mouse_pos=mp)
+        draw_button(self.screen, btns["open"], "Open",
+                    self.font_md, mouse_pos=mp)
+        draw_button(self.screen, btns["save"], "Save",
+                    self.font_md, mouse_pos=mp)
+        self._draw_speed_slider(btns["speed"], mp)
+        draw_text(self.screen, self.world.time_str, self.font_lg, TEXT_ACCENT,
+                  cr.right - 12, cr.centery, "midright")
 
-        btns = self._get_ctrl_buttons(ctrl_rect)
+    def _draw_speed_slider(self, track, mp):
+        draw_text(self.screen, f"Speed: {self.sim_speed}\u00d7", self.font_sm,
+                  TEXT_DIM, track.x + 250, track.centery, "midright")
+        pygame.draw.rect(self.screen, BTN_NORMAL, track, border_radius=4)
+        ratio   = (self.sim_speed - 1) / 299
+        thumb_x = track.x + int(ratio * track.width)
+        thumb   = pygame.Rect(thumb_x - 6, track.y - 4, 12, 16)
+        col = TEXT_ACCENT if track.collidepoint(mp) else BTN_HOVER
+        pygame.draw.rect(self.screen, col, thumb, border_radius=3)
 
-        # play/pause
-        play_label = "Pause" if self.sim_running else "Play"
-        button(self.screen, btns["play"], play_label, self.font_md,
-               active=self.sim_running, mouse_pos=mouse_pos)
-
-        # step
-        button(self.screen, btns["step"], "Step", self.font_md,
-               enabled=not self.sim_running, mouse_pos=mouse_pos)
-
-        # open / save
-        button(self.screen, btns["open"], "Open", self.font_md,
-               mouse_pos=mouse_pos)
-        button(self.screen, btns["save"], "Save", self.font_md,
-               mouse_pos=mouse_pos)
-
-        # speed slider
-        self._draw_speed_slider(btns["speed_track"], mouse_pos)
-
-        # clock
-        time_str = self.world.time_str
-        draw_text(self.screen, time_str, self.font_lg, TEXT_ACCENT,
-                  ctrl_rect.right - 12, ctrl_rect.centery, anchor="midright")
-
-    def _draw_speed_slider(self, track_rect: pygame.Rect, mouse_pos):
-        # draw label
-        lx = track_rect.x + 250
-        draw_text(self.screen, f"Speed: {self.sim_speed}×", self.font_sm,
-                  TEXT_DIM, lx, track_rect.centery, anchor="midright")
-
-        # track
-        pygame.draw.rect(self.screen, BTN_NORMAL, track_rect, border_radius=4)
-
-        # thumb
-        max_speed = 300
-        ratio = (self.sim_speed - 1) / (max_speed - 1)
-        thumb_x = track_rect.x + int(ratio * track_rect.width)
-        thumb_rect = pygame.Rect(thumb_x - 6, track_rect.y - 4, 12, 16)
-        col = TEXT_ACCENT if track_rect.collidepoint(mouse_pos) else BTN_HOVER
-        pygame.draw.rect(self.screen, col, thumb_rect, border_radius=3)
-
-    def _update_speed_from_mouse(self, mx: int):
-        ctrl_rect = self._get_ctrl_rect()
-        btns = self._get_ctrl_buttons(ctrl_rect)
-        track = btns["speed_track"]
-        ratio = max(0.0, min(1.0, (mx - track.x) / track.width))
+    def _drag_speed(self, mx):
+        track = self._ctrl_buttons()["speed"]
+        ratio  = max(0.0, min(1.0, (mx - track.x) / track.width))
         self.sim_speed = max(1, int(1 + ratio * 299))
 
-    # --- map -----------------------------------------------------------------
+    # --- map ---
 
     def _draw_map(self):
-        map_rect = self._get_map_rect()
-
-        # background + border
-        pygame.draw.rect(self.screen, MAP_BG, map_rect)
-        pygame.draw.rect(self.screen, MAP_BORDER, map_rect, 2)
-
-        # grid lines every 1000m
+        mr = self._map_rect()
+        pygame.draw.rect(self.screen, MAP_BG, mr)
+        pygame.draw.rect(self.screen, MAP_BORDER, mr, 2)
         for i in range(1, 10):
-            frac = i / 10
-            gx = map_rect.x + int(frac * map_rect.width)
-            gy = map_rect.y + int(frac * map_rect.height)
-            pygame.draw.line(self.screen, MAP_GRID,
-                             (gx, map_rect.y), (gx, map_rect.bottom), 1)
-            pygame.draw.line(self.screen, MAP_GRID,
-                             (map_rect.x, gy), (map_rect.right, gy), 1)
+            f  = i / 10
+            gx = mr.x + int(f * mr.width)
+            gy = mr.y + int(f * mr.height)
+            pygame.draw.line(self.screen, MAP_GRID, (gx, mr.y), (gx, mr.bottom))
+            pygame.draw.line(self.screen, MAP_GRID, (mr.x, gy), (mr.right, gy))
 
-        # locations
         for name, loc in self.world.locations.items():
-            sx, sy = world_to_screen(loc.x, loc.y, map_rect)
+            sx, sy = world_to_screen(loc.x, loc.y, mr)
             is_sel = (name == self.selected_location_name)
-            col = HIGHLIGHT if is_sel else TEXT_DIM
             if is_sel:
                 pygame.draw.circle(self.screen, HIGHLIGHT, (sx, sy), 10, 2)
-            icon_surf = self.font_icon_map.render(loc.icon, True, col)
-            self.screen.blit(icon_surf,
-                             icon_surf.get_rect(center=(sx, sy)))
+            s = self.font_icon_map.render(loc.icon, True,
+                                          HIGHLIGHT if is_sel else TEXT_DIM)
+            self.screen.blit(s, s.get_rect(center=(sx, sy)))
 
-        # selected citizen path line
         if self.selected_citizen_idx is not None:
             idx = self.selected_citizen_idx
             if 0 <= idx < len(self.world.citizens):
                 c = self.world.citizens[idx]
                 if c.schedule:
-                    tod = self.world.time_of_day_minutes
+                    tod    = self.world.time_of_day_minutes
                     ev_idx = self.world._current_event_index(c, tod)
-                    ev = c.schedule[ev_idx]
-                    target = self.world.locations.get(ev.target_location_name)
+                    target = self.world.locations.get(
+                        c.schedule[ev_idx].target_location_name)
                     if target:
-                        sx, sy = world_to_screen(c.x, c.y, map_rect)
-                        tx, ty = world_to_screen(target.x, target.y, map_rect)
-                        pygame.draw.line(self.screen, (*TEXT_ACCENT, 80),
+                        sx, sy = world_to_screen(c.x, c.y, mr)
+                        tx, ty = world_to_screen(target.x, target.y, mr)
+                        pygame.draw.line(self.screen, (80, 200, 255),
                                          (sx, sy), (tx, ty), 1)
 
-        # citizens
         for i, c in enumerate(self.world.citizens):
-            sx, sy = world_to_screen(c.x, c.y, map_rect)
+            sx, sy = world_to_screen(c.x, c.y, mr)
             is_sel = (i == self.selected_citizen_idx)
             if is_sel:
                 pygame.draw.circle(self.screen, HIGHLIGHT, (sx, sy), 12, 2)
-            icon_surf = self.font_icon_map.render(c.icon, True,
-                                                   HIGHLIGHT if is_sel else TEXT_MAIN)
-            self.screen.blit(icon_surf,
-                             icon_surf.get_rect(center=(sx, sy)))
+            s = self.font_icon_map.render(c.icon, True,
+                                          HIGHLIGHT if is_sel else TEXT_MAIN)
+            self.screen.blit(s, s.get_rect(center=(sx, sy)))
 
-    # --- panel ---------------------------------------------------------------
+    # --- right panel ---
 
-    def _draw_panel(self, mouse_pos):
-        panel = self._get_panel_rect()
-        pygame.draw.rect(self.screen, PANEL_BG, panel)
+    def _draw_right_panel(self, mp):
+        p = self._right_panel_rect()
+        pygame.draw.rect(self.screen, PANEL_BG, p)
         pygame.draw.line(self.screen, PANEL_BORDER,
-                         (panel.x, panel.y), (panel.x, panel.bottom))
+                         (p.x, p.y), (p.x, p.bottom))
 
-        # tab buttons
-        tab_btns = self._get_tab_buttons()
+        tabs = self._tab_buttons()
         for key, lbl in [("citizens", "Citizens"), ("locations", "Locations")]:
-            is_active = (self.tab == key)
-            r = tab_btns[key]
-            pygame.draw.rect(self.screen,
-                             BTN_ACTIVE if is_active else BTN_NORMAL, r)
+            r = tabs[key]
+            is_a = (self.tab == key)
+            pygame.draw.rect(self.screen, BTN_ACTIVE if is_a else BTN_NORMAL, r)
             draw_text(self.screen, lbl, self.font_md,
-                      TEXT_ACCENT if is_active else TEXT_DIM,
-                      r.centerx, r.centery, anchor="center")
+                      TEXT_ACCENT if is_a else TEXT_DIM,
+                      r.centerx, r.centery, "center")
         pygame.draw.line(self.screen, PANEL_BORDER,
-                         (panel.x, panel.y + 30), (panel.right, panel.y + 30))
+                         (p.x, p.y + 30), (p.right, p.y + 30))
 
-        list_rect = self._get_list_rect()
-
+        lr = self._list_rect()
         if self.tab == "citizens":
-            self._draw_citizen_list(list_rect)
-            self._draw_citizen_detail(panel, list_rect)
+            self._draw_citizen_list(lr)
         else:
-            self._draw_location_list(list_rect)
-            self._draw_location_detail(panel, list_rect)
+            self._draw_location_list(lr)
 
-    def _draw_citizen_list(self, list_rect: pygame.Rect):
-        row_h = 28
-        # clip
-        clip = self.screen.get_clip()
-        self.screen.set_clip(list_rect)
-
-        visible = list_rect.height // row_h
-        total = len(self.world.citizens)
+    def _draw_citizen_list(self, lr):
+        clip    = self.screen.get_clip()
+        self.screen.set_clip(lr)
+        visible = lr.height // ROW_H
+        total   = len(self.world.citizens)
         self.citizen_scroll = max(0, min(self.citizen_scroll,
                                          max(0, total - visible)))
-
         for i in range(visible + 1):
             idx = i + self.citizen_scroll
             if idx >= total:
                 break
-            c = self.world.citizens[idx]
-            ry = list_rect.y + i * row_h
-            row_r = pygame.Rect(list_rect.x, ry, list_rect.width, row_h)
+            c   = self.world.citizens[idx]
+            ry  = lr.y + i * ROW_H
+            row = pygame.Rect(lr.x, ry, lr.width, ROW_H)
             if idx == self.selected_citizen_idx:
-                pygame.draw.rect(self.screen, BTN_ACTIVE, row_r)
-            elif row_r.collidepoint(pygame.mouse.get_pos()):
-                pygame.draw.rect(self.screen, BTN_HOVER, row_r)
-
-            # icon
-            icon_s = self.font_icon.render(c.icon, True, TEXT_MAIN)
-            self.screen.blit(icon_s, (list_rect.x + 6, ry + 5))
-            # name
-            name = f"{c.first_name} {c.last_name}"
-            draw_text(self.screen, name, self.font_sm, TEXT_MAIN,
-                      list_rect.x + 30, ry + 8, max_width=list_rect.width - 34)
-
+                pygame.draw.rect(self.screen, BTN_ACTIVE, row)
+            elif row.collidepoint(pygame.mouse.get_pos()):
+                pygame.draw.rect(self.screen, BTN_HOVER, row)
+            s = self.font_icon.render(c.icon, True, TEXT_MAIN)
+            self.screen.blit(s, (lr.x + 6, ry + 5))
+            draw_text(self.screen, f"{c.first_name} {c.last_name}",
+                      self.font_sm, TEXT_MAIN,
+                      lr.x + 30, ry + 8, max_width=lr.width - 34)
         self.screen.set_clip(clip)
-
-        # scroll indicator
         if total > visible:
-            bar_h = int(list_rect.height * visible / total)
-            bar_y = list_rect.y + int(
-                list_rect.height * self.citizen_scroll / total)
+            bh = int(lr.height * visible / total)
+            by = lr.y + int(lr.height * self.citizen_scroll / total)
             pygame.draw.rect(self.screen, PANEL_BORDER,
-                             pygame.Rect(list_rect.right - 4, bar_y, 3, bar_h),
-                             border_radius=2)
+                             pygame.Rect(lr.right - 4, by, 3, bh), border_radius=2)
 
-    def _draw_citizen_detail(self, panel: pygame.Rect, list_rect: pygame.Rect):
-        if self.selected_citizen_idx is None:
-            return
-        idx = self.selected_citizen_idx
-        if idx >= len(self.world.citizens):
-            return
-        c = self.world.citizens[idx]
-        detail_y = list_rect.bottom
-        detail_h = panel.bottom - detail_y
-        if detail_h < 10:
-            return
-
-        pygame.draw.line(self.screen, PANEL_BORDER,
-                         (panel.x, detail_y), (panel.right, detail_y))
-
-        y = detail_y + 6
-        draw_text(self.screen, f"{c.icon}  {c.first_name} {c.last_name}",
-                  self.font_md, TEXT_ACCENT, panel.x + 8, y,
-                  max_width=panel.width - 12)
-        y += 20
-        draw_text(self.screen, f"Home: {c.home_location_name}",
-                  self.font_sm, TEXT_DIM, panel.x + 8, y,
-                  max_width=panel.width - 12)
-        y += 18
-        status = self.world.citizen_status(c)
-        draw_text(self.screen, f"Status: {status}",
-                  self.font_sm, GREEN_ACCENT, panel.x + 8, y,
-                  max_width=panel.width - 12)
-        y += 18
-        # mini schedule summary
-        draw_text(self.screen, "Schedule:", self.font_sm, TEXT_DIM,
-                  panel.x + 8, y)
-        y += 16
-        for ev in c.schedule[:4]:
-            draw_text(self.screen,
-                      f"  {ev.time_str}  {ev.activity[:12]}",
-                      self.font_sm, TEXT_DIM, panel.x + 8, y,
-                      max_width=panel.width - 12)
-            y += 15
-            if y > panel.bottom - 4:
-                break
-
-    def _draw_location_list(self, list_rect: pygame.Rect):
-        row_h = 28
-        clip = self.screen.get_clip()
-        self.screen.set_clip(list_rect)
-
-        names = list(self.world.locations.keys())
-        visible = list_rect.height // row_h
-        total = len(names)
+    def _draw_location_list(self, lr):
+        clip    = self.screen.get_clip()
+        self.screen.set_clip(lr)
+        names   = list(self.world.locations.keys())
+        visible = lr.height // ROW_H
+        total   = len(names)
         self.location_scroll = max(0, min(self.location_scroll,
                                            max(0, total - visible)))
-
         for i in range(visible + 1):
             idx = i + self.location_scroll
             if idx >= total:
                 break
             name = names[idx]
-            loc = self.world.locations[name]
-            ry = list_rect.y + i * row_h
-            row_r = pygame.Rect(list_rect.x, ry, list_rect.width, row_h)
+            loc  = self.world.locations[name]
+            ry   = lr.y + i * ROW_H
+            row  = pygame.Rect(lr.x, ry, lr.width, ROW_H)
             if name == self.selected_location_name:
-                pygame.draw.rect(self.screen, BTN_ACTIVE, row_r)
-            elif row_r.collidepoint(pygame.mouse.get_pos()):
-                pygame.draw.rect(self.screen, BTN_HOVER, row_r)
-
-            icon_s = self.font_icon.render(loc.icon, True, TEXT_MAIN)
-            self.screen.blit(icon_s, (list_rect.x + 6, ry + 5))
+                pygame.draw.rect(self.screen, BTN_ACTIVE, row)
+            elif row.collidepoint(pygame.mouse.get_pos()):
+                pygame.draw.rect(self.screen, BTN_HOVER, row)
+            s = self.font_icon.render(loc.icon, True, TEXT_MAIN)
+            self.screen.blit(s, (lr.x + 6, ry + 5))
             draw_text(self.screen, name, self.font_sm, TEXT_MAIN,
-                      list_rect.x + 30, ry + 8,
-                      max_width=list_rect.width - 34)
-
+                      lr.x + 30, ry + 8, max_width=lr.width - 34)
         self.screen.set_clip(clip)
-
         if total > visible:
-            bar_h = int(list_rect.height * visible / total)
-            bar_y = list_rect.y + int(
-                list_rect.height * self.location_scroll / total)
+            bh = int(lr.height * visible / total)
+            by = lr.y + int(lr.height * self.location_scroll / total)
             pygame.draw.rect(self.screen, PANEL_BORDER,
-                             pygame.Rect(list_rect.right - 4, bar_y, 3, bar_h),
-                             border_radius=2)
+                             pygame.Rect(lr.right - 4, by, 3, bh), border_radius=2)
 
-    def _draw_location_detail(self, panel: pygame.Rect, list_rect: pygame.Rect):
-        if self.selected_location_name is None:
-            return
-        loc = self.world.locations.get(self.selected_location_name)
-        if loc is None:
-            return
-        detail_y = list_rect.bottom
-        detail_h = panel.bottom - detail_y
-        if detail_h < 10:
-            return
-
-        pygame.draw.line(self.screen, PANEL_BORDER,
-                         (panel.x, detail_y), (panel.right, detail_y))
-
-        y = detail_y + 6
-        draw_text(self.screen, f"{loc.icon}  {loc.name}",
-                  self.font_md, TEXT_ACCENT, panel.x + 8, y,
-                  max_width=panel.width - 12)
-        y += 20
-        draw_text(self.screen, f"X: {loc.x:.0f}m", self.font_sm, TEXT_DIM,
-                  panel.x + 8, y)
-        y += 16
-        draw_text(self.screen, f"Y: {loc.y:.0f}m", self.font_sm, TEXT_DIM,
-                  panel.x + 8, y)
-        y += 16
-        # count citizens currently here
-        count = sum(1 for c in self.world.citizens
-                    if abs(c.x - loc.x) < 5 and abs(c.y - loc.y) < 5)
-        draw_text(self.screen, f"Present: {count} citizen(s)",
-                  self.font_sm, GREEN_ACCENT, panel.x + 8, y)
-
-    # --- status bar ----------------------------------------------------------
+    # --- status bar ---
 
     def _draw_status_bar(self):
-        status_rect = self._get_status_rect()
-        pygame.draw.rect(self.screen, PANEL_BG, status_rect)
-        pygame.draw.line(self.screen, PANEL_BORDER,
-                         (0, status_rect.y), (status_rect.right, status_rect.y))
-
-        n_citizens = len(self.world.citizens)
-        n_locs = len(self.world.locations)
-        info = (f"Citizens: {n_citizens}   Locations: {n_locs}   "
-                f"{'● RUNNING' if self.sim_running else '⏸ PAUSED'}   "
+        sr = self._status_rect()
+        pygame.draw.rect(self.screen, PANEL_BG, sr)
+        pygame.draw.line(self.screen, PANEL_BORDER, (0, sr.y), (sr.right, sr.y))
+        info = (f"Citizens: {len(self.world.citizens)}   "
+                f"Locations: {len(self.world.locations)}   "
+                f"{'● RUNNING' if self.sim_running else '  PAUSED'}   "
                 f"Step: {self.world.elapsed_minutes}")
-        draw_text(self.screen, info, self.font_sm, TEXT_DIM,
-                  8, status_rect.y + 7)
-
-        # hint on the right
-        hint = "Space: play/pause   →: step   Ctrl+O: open   Ctrl+S: save"
+        draw_text(self.screen, info, self.font_sm, TEXT_DIM, 8, sr.y + 7)
+        hint = "Space: play/pause   \u2192: step   Ctrl+O: open   Ctrl+S: save"
         draw_text(self.screen, hint, self.font_sm, TEXT_DIM,
-                  status_rect.right - 8, status_rect.y + 7, anchor="topright")
+                  sr.right - 8, sr.y + 7, "topright")
 
     # ------------------------------------------------------------------
     # Actions
@@ -705,7 +843,6 @@ class App:
 
     def _toggle_sim(self):
         if not self.world.citizens and not self.sim_running:
-            self._status_msg = "Load a world first."
             return
         self.sim_running = not self.sim_running
         self._step_accum = 0.0
@@ -715,18 +852,17 @@ class App:
         path = filedialog.askopenfilename(
             title="Open World State",
             filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-            parent=self._tk_root,
-        )
+            parent=self._tk_root)
         if path:
             try:
                 self.world.load(path)
-                self.selected_citizen_idx = None
+                self.selected_citizen_idx   = None
                 self.selected_location_name = None
-                self.citizen_scroll = 0
+                self.citizen_scroll  = 0
                 self.location_scroll = 0
-                self._status_msg = f"Loaded: {os.path.basename(path)}"
+                self.editor.close()
             except Exception as e:
-                self._status_msg = f"Error loading file: {e}"
+                print(f"Error loading: {e}")
 
     def _save_file(self):
         self.sim_running = False
@@ -734,17 +870,13 @@ class App:
             title="Save World State",
             defaultextension=".json",
             filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
-            parent=self._tk_root,
-        )
+            parent=self._tk_root)
         if path:
             try:
                 self.world.save(path)
-                self._status_msg = f"Saved: {os.path.basename(path)}"
             except Exception as e:
-                self._status_msg = f"Error saving file: {e}"
+                print(f"Error saving: {e}")
 
-
-import math
 
 if __name__ == "__main__":
     App().run()
